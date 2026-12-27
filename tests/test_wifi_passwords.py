@@ -2,6 +2,7 @@ import csv
 import io
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -245,3 +246,74 @@ def test_qr_command(cli, tmp_path, capsys):
 def test_not_double_click_off_windows(monkeypatch):
     monkeypatch.setattr(wp.sys, "platform", "linux")
     assert wp.started_by_double_click() is False
+
+
+# ---------- the window ----------
+
+def test_both_languages_have_every_text():
+    assert wp.WINDOW_TEXT["en"].keys() == wp.WINDOW_TEXT["tr"].keys()
+
+
+@pytest.fixture
+def window():
+    tk = pytest.importorskip("tkinter")
+    for attempt in range(5):  # creating Tk many times in one process fails now and then on Windows
+        try:
+            root = tk.Tk()
+            break
+        except tk.TclError:
+            if attempt == 4:
+                pytest.skip("no screen")
+            time.sleep(0.2)
+    root.withdraw()
+    yield wp.Window(root, wp.read_profiles(FIXTURES), "en")
+    root.destroy()
+
+
+def pick(window, name):
+    row = next(row for row, n in window.rows.items() if n.name == name)
+    window.list.selection_set(row)
+    window.root.update()
+
+
+def test_window_hides_the_password_until_asked(window):
+    pick(window, "HomeNetwork")
+    assert "correct" not in window.password.get()
+    assert not window.qr.find_all(), "the QR code contains the password too"
+    window.toggle()
+    assert window.password.get() == "correct-horse-battery"
+    assert window.qr.find_all()
+    pick(window, "Eski Modem")
+    assert "ABCDE" not in window.password.get(), "the next network starts hidden"
+    assert not window.qr.find_all()
+
+
+def test_window_explains_networks_without_a_password(window):
+    pick(window, "Okul_Personel")
+    assert "own user name" in window.note.cget("text")
+    assert "disabled" in window.copy_button.state()
+    assert not window.qr.find_all()
+    pick(window, "Kafe Misafir")
+    assert window.note.cget("text") == "Open network, no password."
+    assert window.qr.find_all(), "an open network's code has nothing to hide"
+
+
+def test_window_search(window):
+    pick(window, "HomeNetwork")
+    window.toggle()
+    window.query.set("HOME")
+    window.root.update()
+    assert [n.name for n in window.rows.values()] == ["HomeNetwork"]
+    assert window.shown, "still the same network"
+    window.query.set("zzz")
+    window.root.update()
+    assert window.rows == {} and window.current is None
+    assert window.password.get() == ""
+
+
+def test_window_option(cli, monkeypatch, capsys):
+    monkeypatch.setattr(wp, "open_window", lambda: True)
+    assert cli("--window") == 0
+    monkeypatch.setattr(wp, "open_window", lambda: False)
+    assert cli("--window") == 1
+    assert "tkinter" in capsys.readouterr().err
