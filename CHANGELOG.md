@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.1.0] - 2026-12-28
 
 ### Added
 - **A window** (double-click the file, or `--window`): search your networks, show or copy a password and get its QR code. The password and the code stay hidden until you press Show. In English and Turkish.
