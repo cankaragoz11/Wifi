@@ -498,6 +498,198 @@ def copy_to_clipboard(text: str) -> None:
     subprocess.run(["clip.exe"], input=text.encode("utf-16"), check=True)
 
 
+# ---------------------------------------------------------------------------
+# The window (--window, or a double-click on the file)
+# ---------------------------------------------------------------------------
+
+WINDOW_TEXT = {
+    "en": {
+        "title": "Wi-Fi passwords", "search": "Search", "network": "Network", "security": "Security",
+        "password": "Password", "show": "Show", "hide": "Hide", "copy": "Copy password",
+        "copied": "Copied. Paste it with Ctrl+V.",
+        "pick": "Pick a network on the left.", "none": "No saved Wi-Fi networks found.",
+        "scan": "Scan with a phone camera to join.", "open": "Open network, no password.",
+        "enterprise": "Work or school network: you sign in with your own user name, so there is no shared password.",
+        "missing": "The password is not saved on this PC.", "weak": "Weak security: others nearby can listen in easily.",
+        "error": "Could not read the Wi-Fi networks. Is Wi-Fi turned on in Windows?",
+    },
+    "tr": {
+        "title": "Wi-Fi şifreleri", "search": "Ara", "network": "Ağ", "security": "Güvenlik",
+        "password": "Şifre", "show": "Göster", "hide": "Gizle", "copy": "Şifreyi kopyala",
+        "copied": "Kopyalandı. Ctrl+V ile yapıştır.",
+        "pick": "Soldan bir ağ seç.", "none": "Kayıtlı Wi-Fi ağı bulunamadı.",
+        "scan": "Bağlanmak için telefon kamerasıyla okut.", "open": "Açık ağ, şifresi yok.",
+        "enterprise": "İş ya da okul ağı: kendi kullanıcı adınla girilir, ortak bir şifresi yok.",
+        "missing": "Şifre bu bilgisayarda kayıtlı değil.", "weak": "Güvenliği zayıf: yakındaki biri ağı kolayca dinleyebilir.",
+        "error": "Wi-Fi ağları okunamadı. Windows'ta Wi-Fi açık mı?",
+    },
+}
+
+
+def window_language() -> str:
+    """Turkish on a Turkish Windows, otherwise English."""
+    if sys.platform != "win32":
+        return "en"
+    import ctypes
+    return "tr" if ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x1F else "en"
+
+
+class Window:
+    """Networks on the left, one network's password and QR code on the right.
+
+    Passwords and the QR code stay hidden until the user presses Show, and are
+    hidden again when another network is picked.
+    """
+
+    QR_SIZE = 230
+
+    def __init__(self, root, networks: list[Network], language: str) -> None:
+        import tkinter as tk
+        from tkinter import ttk
+
+        self.root, self.networks, self.text = root, networks, WINDOW_TEXT[language]
+        self.current: Network | None = None
+        self.shown = False
+        root.title(self.text["title"])
+        root.minsize(620, 420)
+        frame = ttk.Frame(root, padding=14)
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(1, weight=1)
+
+        top = ttk.Frame(frame)
+        top.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        ttk.Label(top, text=self.text["search"]).pack(side="left", padx=(0, 8))
+        self.query = tk.StringVar()
+        self.query.trace_add("write", lambda *_: self.fill())
+        search = ttk.Entry(top, textvariable=self.query)
+        search.pack(side="left", fill="x", expand=True)
+
+        box = ttk.Frame(frame)
+        box.grid(row=1, column=0, sticky="nsew")
+        self.list = ttk.Treeview(box, columns=("security",), selectmode="browse")
+        self.list.heading("#0", text=self.text["network"], anchor="w")
+        self.list.heading("security", text=self.text["security"], anchor="w")
+        self.list.column("#0", width=190)
+        self.list.column("security", width=130, stretch=False)
+        bar = ttk.Scrollbar(box, command=self.list.yview)
+        self.list.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        self.list.pack(side="left", fill="both", expand=True)
+        self.list.bind("<<TreeviewSelect>>", self._picked)
+
+        side = ttk.Frame(frame, padding=(18, 0, 0, 0))
+        side.grid(row=0, column=1, rowspan=2, sticky="n")
+        wrap = self.QR_SIZE
+        self.name = ttk.Label(side, wraplength=wrap, font=("Segoe UI", 13, "bold"))
+        self.name.pack(anchor="w")
+        self.password = ttk.Entry(side, state="readonly", font=("Consolas", 12))
+        self.password.pack(fill="x", pady=(10, 6))
+        buttons = ttk.Frame(side)
+        buttons.pack(anchor="w")
+        self.show_button = ttk.Button(buttons, command=self.toggle)
+        self.show_button.pack(side="left", padx=(0, 6))
+        self.copy_button = ttk.Button(buttons, text=self.text["copy"], command=self.copy)
+        self.copy_button.pack(side="left")
+        self.qr = tk.Canvas(side, width=wrap, height=wrap, background="white", highlightthickness=0)
+        self.qr.pack(pady=(12, 6))
+        self.note = ttk.Label(side, wraplength=wrap)
+        self.note.pack(anchor="w")
+        self.fill()
+        search.focus_set()
+
+    def fill(self) -> None:
+        """List the networks that match the search box; keep the picked one if it is still there."""
+        self.rows = {str(i): n for i, n in enumerate(self.networks) if n in matching(self.networks, self.query.get().strip())}
+        self.list.delete(*self.list.get_children())
+        for row, n in self.rows.items():
+            self.list.insert("", "end", iid=row, text=n.name, values=(n.security + (" !" if n.weak else ""),))
+        keep = next((row for row, n in self.rows.items() if n is self.current), None)
+        if keep is None:
+            self.pick(None)
+        else:
+            self.list.selection_set(keep)
+
+    def _picked(self, _event=None) -> None:
+        chosen = self.list.selection()
+        network = self.rows.get(chosen[0]) if chosen else None
+        if network is not self.current:
+            self.pick(network)
+
+    def pick(self, network: Network | None) -> None:
+        self.current, self.shown = network, False
+        self.refresh()
+
+    def toggle(self) -> None:
+        self.shown = not self.shown
+        self.refresh()
+
+    def refresh(self) -> None:
+        n = self.current
+        self.name.configure(text=n.name if n else "")
+        key = n.key if n else ""
+        self.password.configure(state="normal")
+        self.password.delete(0, "end")
+        self.password.insert(0, key if self.shown else "\u2022" * 10 if key else "")
+        self.password.configure(state="readonly")
+        self.show_button.configure(text=self.text["hide" if self.shown else "show"])
+        for button in (self.show_button, self.copy_button):
+            button.state(["!disabled" if key else "disabled"])
+        self.qr.delete("all")
+        joinable = n is not None and not n.enterprise and (key or n.authentication in ("open", "OWE"))
+        if joinable and (self.shown or not key):
+            self.draw(qr_matrix(wifi_qr_text(n)))
+        if n is None:
+            note = "pick" if self.networks else "none"
+        elif n.enterprise:
+            note = "enterprise"
+        elif not key:
+            note = "open" if joinable else "missing"
+        else:
+            note = "scan" if self.shown else "weak" if n.weak else ""
+        self.note.configure(text=self.text[note] if note else "")
+
+    def draw(self, matrix: list[list[bool]]) -> None:
+        full = len(matrix) + 8  # four light modules on every side, as phones expect
+        scale = self.QR_SIZE // full
+        offset = (self.QR_SIZE - full * scale) // 2 + 4 * scale
+        for y, row in enumerate(matrix):
+            for x, dark in enumerate(row):
+                if dark:
+                    left, top = offset + x * scale, offset + y * scale
+                    self.qr.create_rectangle(left, top, left + scale, top + scale, fill="black", width=0)
+
+    def copy(self) -> None:
+        if self.current and self.current.key:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(self.current.key)
+            self.note.configure(text=self.text["copied"])
+
+
+def open_window() -> bool:
+    """Show the window until it is closed. False when it cannot be shown (Python without tkinter)."""
+    try:
+        import ctypes
+        import tkinter as tk
+        from tkinter import messagebox
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)  # sharp text on scaled screens
+        root = tk.Tk()
+    except Exception:
+        return False
+    language = window_language()
+    try:
+        networks = load_networks()
+    except ExportError:
+        root.withdraw()
+        messagebox.showerror(WINDOW_TEXT[language]["title"], WINDOW_TEXT[language]["error"])
+        root.destroy()
+        return True
+    root.geometry("760x470")
+    Window(root, networks, language)
+    root.mainloop()
+    return True
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Show the Wi-Fi passwords saved on this Windows PC. Only networks this PC has joined are listed.")
@@ -508,6 +700,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="copy the named network's password to the clipboard without showing it")
     action.add_argument("--qr", action="store_true",
                         help="show a QR code for the named network; a phone camera joins the network by scanning it")
+    action.add_argument("--window", action="store_true", help="open a window instead (also opens with a double-click)")
     action.add_argument("--json", action="store_true", help="print the list as JSON")
     action.add_argument("--csv", action="store_true", help="print the list as CSV (opens in Excel)")
     parser.add_argument("-o", "--output", type=Path,
@@ -527,6 +720,11 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("-o/--output needs --json, --csv or --qr")
     if sys.platform != "win32":
         print("This tool only works on Windows.", file=sys.stderr)
+        return 1
+    if args.window:
+        if open_window():
+            return 0
+        print("The window could not be opened: this Python has no tkinter.", file=sys.stderr)
         return 1
 
     try:
@@ -639,8 +837,16 @@ def started_by_double_click() -> bool:
 
 def run() -> None:
     """Entry point for the script and the installed wifi-passwords command."""
+    double_click = started_by_double_click()
+    if double_click and len(sys.argv) == 1:
+        import ctypes
+        console = ctypes.windll.kernel32.GetConsoleWindow()
+        ctypes.windll.user32.ShowWindow(console, 0)  # the window is enough, hide the empty console
+        if open_window():
+            sys.exit(0)
+        ctypes.windll.user32.ShowWindow(console, 5)
     code = main()
-    if started_by_double_click():
+    if double_click:
         input("\nPress Enter to close...")
     sys.exit(code)
 
