@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- **The window has a new look:** round cards and buttons, larger rows, its own icon, and dark or light colours that follow your Windows setting. Weak networks stand out in the list, and the empty square says why there is no QR code yet. Still one file, still no packages needed.
+
 ## [1.1.0] - 2026-12-28
 
 ### Added
