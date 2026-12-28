@@ -621,7 +621,7 @@ class Skin:
         families = set(font.families(root))
 
         def pick(standard: str, *wanted: str) -> str:
-            return next((f for f in wanted if f in families), font.nametofont(standard, root).actual("family"))
+            return next((f for f in wanted if f in families), font.Font(root, name=standard, exists=True).actual("family"))
         self.ui = pick("TkDefaultFont", "Segoe UI Variable Text", "Segoe UI")
         self.mono = pick("TkFixedFont", "Cascadia Mono", "Consolas")
         root.configure(background=c["back"])
