@@ -8,6 +8,7 @@ saved network. Parsing the XML (instead of the text output of
 from __future__ import annotations
 
 import argparse
+import base64
 import csv
 import io
 import json
@@ -510,7 +511,9 @@ WINDOW_TEXT = {
         "pick": "Pick a network on the left.", "none": "No saved Wi-Fi networks found.",
         "scan": "Scan with a phone camera to join.", "open": "Open network, no password.",
         "enterprise": "Work or school network: you sign in with your own user name, so there is no shared password.",
-        "missing": "The password is not saved on this PC.", "weak": "Weak security: others nearby can listen in easily.",
+        "missing": "The password is not saved on this PC.", "weak_tag": "weak", "nocode": "No QR code for this network.",
+        "covered": "The password and its QR code\nappear when you press Show.", "nomatch": "No network with this name.",
+        "weak": "Weak security: others nearby can listen in easily.",
         "error": "Could not read the Wi-Fi networks. Is Wi-Fi turned on in Windows?",
     },
     "tr": {
@@ -520,8 +523,38 @@ WINDOW_TEXT = {
         "pick": "Soldan bir ağ seç.", "none": "Kayıtlı Wi-Fi ağı bulunamadı.",
         "scan": "Bağlanmak için telefon kamerasıyla okut.", "open": "Açık ağ, şifresi yok.",
         "enterprise": "İş ya da okul ağı: kendi kullanıcı adınla girilir, ortak bir şifresi yok.",
-        "missing": "Şifre bu bilgisayarda kayıtlı değil.", "weak": "Güvenliği zayıf: yakındaki biri ağı kolayca dinleyebilir.",
+        "missing": "Şifre bu bilgisayarda kayıtlı değil.", "weak_tag": "zayıf", "nocode": "Bu ağın QR kodu yok.",
+        "covered": "Göster'e basınca şifre\nve QR kodu görünür.", "nomatch": "Bu adda bir ağ yok.",
+        "weak": "Güvenliği zayıf: yakındaki biri ağı kolayca dinleyebilir.",
         "error": "Wi-Fi ağları okunamadı. Windows'ta Wi-Fi açık mı?",
+    },
+}
+
+
+# The picture in the title bar, 48 pixels
+ICON = (
+    "iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAMAAABg3Am1AAAAYFBMVEVwranM4uAKa2aHuracxsOUwr4A/wA8kIkgf3gQdm4AqlUAPz8Afz8Pdm4AAAD7"
+    "/f0NdW4BbWUEfXpMmZPW5+YAVVUA//+31tMng3wQgHcOd24zioQOdm4Odm4Odm+lzMkRYbNaAAAAIHRSTlP//w3///8B//9fAwQE/gD/L/8J//8DAf//"
+    "/3D/i86y/1dwB3AAAAGUSURBVHja3ZbddoMgDIBjrev+QBOcomB9/7dcIrWrnSJe7GY5x6olX0gIkoAO8kKkI9JQc3uCcPvii6pNoZvKHSB96q8qIkNP"
+    "uvkBGt2rXenZ7xvwTn5fX3VXkkBAnPOdSiIkDuCfN5UmXc/K0OiTShbSBJQS8Cx+AoZ0YCCO4YBH4hPo6ghQ/VsAcXmPA4gWzm1dlnV2BqtwFzBt+SCt"
+    "WSLPAF4W6iKZwQgAs1rNMj/n28AYbBbGyps1eYDaLSCbhoHjnkXB9F+9CqCZrFkU21AUIPNgmPUex3IGdiDnEXeevR8vjMDWDGw4F0v54xoVMnNut4KW"
+    "1D6ta7ZM+K/EYVioEYyB4NkYTZxCmWC0YpQvQdo4oFxdwl2FA67d/m7Fn52K6d+DMYc+ICfb2xwAwh5KB1zIgcE/A0K66w2X1o7KVyYyuw5sHMbOrR7G"
+    "n/r4cd9oOnKOkZSsvktT77yULCmK18SieJqKIrcFlEKwvg5lV+p1QuD+Y+oFQuvAkftoqRt8pUPvkNic0FNzwtrR7udh/Bs4yX25MWtF8QAAAABJRU5E"
+    "rkJggg=="
+)
+
+COLOURS = {
+    "dark": {
+        "back": "#0f1a1c", "panel": "#172427", "line": "#2a3b3f", "text": "#ecf3f3", "dim": "#9fb2b5", "button": "#213236",
+        "hover": "#2a3f44", "press": "#1b2a2e", "accent": "#35c9b5", "accent_hover": "#5bdccb", "accent_press": "#27ab99",
+        "ink": "#04211d", "off": "#1a292c", "off_text": "#64797c", "ring": "#9af0e4", "thumb": "#3e5458", "select": "#1f4a49",
+        "good": "#5bdccb", "warn": "#f5b95f",
+    },
+    "light": {
+        "back": "#edf3f3", "panel": "#ffffff", "line": "#cfdcdc", "text": "#132224", "dim": "#516467", "button": "#f4f8f8",
+        "hover": "#e2ecec", "press": "#d2e0e0", "accent": "#0f766e", "accent_hover": "#138f85", "accent_press": "#0b5e57",
+        "ink": "#ffffff", "off": "#e6ecec", "off_text": "#88999b", "ring": "#0f766e", "thumb": "#b9c9ca", "select": "#cdeae6",
+        "good": "#0f766e", "warn": "#8a5200",
     },
 }
 
@@ -534,6 +567,140 @@ def window_language() -> str:
     return "tr" if ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x1F else "en"
 
 
+def rounded_png(size: int, radius: float, fill: str, border: str | None = None, width: float = 0) -> bytes:
+    """A square PNG with smooth round corners; tkinter itself only draws jagged ones. Stretched by its middle."""
+    colours = [bytes.fromhex(c[1:]) if c else b"\0\0\0" for c in (fill, border)]
+
+    def inside(x: float, y: float, inset: float) -> bool:
+        r = max(radius - inset, 0)
+        dx = max(inset + r - x, x - (size - inset - r), 0)
+        dy = max(inset + r - y, y - (size - inset - r), 0)
+        return dx * dx + dy * dy <= r * r and inset <= x <= size - inset and inset <= y <= size - inset
+
+    steps = [(i + 0.5) / 4 for i in range(4)]
+    raw = bytearray()
+    for y in range(size):
+        raw.append(0)
+        for x in range(size):
+            points = [(x + a, y + b) for a in steps for b in steps]
+            outer = sum(inside(px, py, 0) for px, py in points)
+            inner = sum(inside(px, py, width) for px, py in points) if border else outer
+            mix = inner / outer if outer else 0
+            raw += bytes(round(a * mix + b * (1 - mix)) for a, b in zip(colours[0], colours[1]))
+            raw.append(round(outer * 255 / 16))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(bytes(raw))) + chunk(b"IEND", b""))
+
+
+def dark_mode() -> bool:
+    """The light or dark choice made in the Windows settings; light elsewhere."""
+    if sys.platform != "win32":
+        return False
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+            return winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0
+    except OSError:
+        return False
+
+
+class Skin:
+    """Colours, fonts and rounded shapes for the standard ttk widgets, sharp at every screen scale."""
+
+    def __init__(self, root, dark: bool) -> None:
+        import tkinter as tk
+        from tkinter import font, ttk
+
+        self.tk, self.root, self.dark = tk, root, dark
+        self.c = c = COLOURS["dark" if dark else "light"]
+        self.scale = max(root.winfo_fpixels("1i") / 96, 1)
+        self.images: list = []  # tkinter forgets pictures nobody holds on to
+        families = set(font.families(root))
+
+        def pick(standard: str, *wanted: str) -> str:
+            return next((f for f in wanted if f in families), font.nametofont(standard, root).actual("family"))
+        self.ui = pick("TkDefaultFont", "Segoe UI Variable Text", "Segoe UI")
+        self.mono = pick("TkFixedFont", "Cascadia Mono", "Consolas")
+        root.configure(background=c["back"])
+        self.images.append(tk.PhotoImage(master=root, data=ICON))
+        root.iconphoto(True, self.images[0])
+        s = self.style = ttk.Style(root)
+        s.theme_use("clam")
+        s.configure(".", background=c["back"], foreground=c["text"], font=(self.ui, 10), borderwidth=0,
+                    focuscolor=c["back"])
+        s.configure("Dim.TLabel", foreground=c["dim"])
+        s.configure("Head.TLabel", font=(self.ui, 10, "bold"))
+
+        self.face("Panel", 12, (c["panel"], c["line"]))
+        s.layout("Panel.TFrame", [("Panel.face", {"sticky": "nswe"})])
+        for name in ("Panel.TLabel", "PanelDim.TLabel", "PanelTitle.TLabel"):
+            s.configure(name, background=c["panel"])
+        s.configure("Inner.TFrame", background=c["panel"])
+        s.configure("PanelDim.TLabel", foreground=c["dim"])
+        s.configure("PanelTitle.TLabel", font=(self.ui, 15, "bold"))
+
+        self.button("TButton", (c["button"], c["line"]), (c["hover"], c["line"]), (c["press"], c["line"]), c["text"])
+        self.button("Accent.TButton", (c["accent"], None), (c["accent_hover"], None), (c["accent_press"], None),
+                    c["ink"], "bold")
+
+        # The bar at the edge of a list: only a thumb, no arrows
+        self.face("Thin.Vertical.Scrollbar.trough", 1, (c["panel"], None))
+        self.face("Thin.Vertical.Scrollbar.thumb", 3, (c["thumb"], None), active=(c["dim"], None), size=6)
+        s.layout("Thin.Vertical.TScrollbar", [("Thin.Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
+            ("Thin.Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
+        self._title_bar()
+
+    def px(self, n: float) -> int:
+        return round(n * self.scale)
+
+    def image(self, radius: float, look: tuple, size: int = 0, line: float = 1):
+        r = self.px(radius)
+        png = rounded_png(self.px(size) if size else 2 * r + 4, r, look[0], look[1], max(self.px(line), 1))
+        self.images.append(self.tk.PhotoImage(master=self.root, data=base64.b64encode(png)))
+        return self.images[-1]
+
+    def face(self, name: str, radius: float, look: tuple, size: int = 0, **states) -> None:
+        """A stretchable background for a widget; states such as active=(fill, border) change its look."""
+        element = name if "." in name else name + ".face"
+        order = [k for k in ("disabled", "pressed", "selected", "focus", "active") if k in states]
+        extra = [(k, self.image(radius, states[k], size, 2 if k == "focus" else 1)) for k in order]
+        self.style.element_create(element, "image", self.image(radius, look, size), *extra,
+                                  border=self.px(radius) + 1 if not size else self.px(size) // 2, sticky="nswe")
+
+    def button(self, style: str, normal: tuple, hover: tuple, press: tuple, ink: str, weight: str = "normal") -> None:
+        c, name = self.c, style.replace(".", "")
+        self.face(name, 8, normal, active=hover, pressed=press, disabled=(c["off"], None), focus=(normal[0], c["ring"]))
+        self.style.layout(style, [(name + ".face", {"sticky": "nswe", "children": [
+            ("Button.padding", {"sticky": "nswe", "children": [("Button.label", {"sticky": "nswe"})]})]})])
+        self.style.configure(style, foreground=ink, padding=(self.px(14), self.px(7)), anchor="center",
+                             font=(self.ui, 10, weight))
+        self.style.map(style, foreground=[("disabled", c["off_text"])], background=[])
+
+    def bar(self, box, widget) -> None:
+        """A thin scrollbar on top of the widget's right edge, there only when there is something to scroll."""
+        from tkinter import ttk
+        bar = ttk.Scrollbar(box, orient="vertical", style="Thin.Vertical.TScrollbar", command=widget.yview)
+
+        def moved(first: str, last: str) -> None:
+            bar.set(first, last)
+            if float(first) <= 0 and float(last) >= 1:
+                bar.place_forget()
+            else:
+                bar.place(relx=1, rely=0, relheight=1, anchor="ne", width=self.px(6))
+        widget.configure(yscrollcommand=moved)
+
+    def _title_bar(self) -> None:
+        if sys.platform != "win32" or not self.dark:
+            return
+        import ctypes
+        self.root.update_idletasks()
+        window = ctypes.windll.user32.GetParent(self.root.winfo_id())
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(window, 20, ctypes.byref(ctypes.c_int(1)), 4)  # dark title bar
+
+
 class Window:
     """Networks on the left, one network's password and QR code on the right.
 
@@ -541,60 +708,84 @@ class Window:
     hidden again when another network is picked.
     """
 
-    QR_SIZE = 230
+    QR_SIZE = 240
 
-    def __init__(self, root, networks: list[Network], language: str) -> None:
+    def __init__(self, root, networks: list[Network], language: str, dark: bool | None = None) -> None:
         import tkinter as tk
         from tkinter import ttk
 
         self.root, self.networks, self.text = root, networks, WINDOW_TEXT[language]
         self.current: Network | None = None
         self.shown = False
+        self.skin = skin = Skin(root, dark_mode() if dark is None else dark)
+        px, c, style = skin.px, skin.c, skin.style
+        self.qr_size = px(self.QR_SIZE)
         root.title(self.text["title"])
-        root.minsize(620, 420)
-        frame = ttk.Frame(root, padding=14)
+        root.minsize(px(700), px(540))
+        frame = ttk.Frame(root, padding=px(20))
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(1, weight=1)
 
-        top = ttk.Frame(frame)
-        top.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-        ttk.Label(top, text=self.text["search"]).pack(side="left", padx=(0, 8))
+        skin.face("Field", 8, (c["panel"], c["line"]), focus=(c["panel"], c["accent"]))
+        skin.face("Key", 8, (c["button"], c["line"]), focus=(c["button"], c["accent"]))
+        style.configure("Side.TButton", background=c["panel"])  # the corners show what is behind the button
+        style.configure("Side.Accent.TButton", background=c["panel"])
+        for name in ("Field", "Key"):
+            style.layout(name + ".TEntry", [(name + ".face", {"sticky": "nswe", "children": [
+                ("Entry.padding", {"sticky": "nswe", "children": [("Entry.textarea", {"sticky": "nswe"})]})]})])
+            style.map(name + ".TEntry", background=[], foreground=[])
+            style.configure(name + ".TEntry", padding=(px(12), px(8)), background=c["back" if name == "Field" else "panel"],
+                            foreground=c["text"], insertcolor=c["text"],
+                            insertwidth=px(2), selectbackground=c["select"], selectforeground=c["text"])
+
         self.query = tk.StringVar()
         self.query.trace_add("write", lambda *_: self.fill())
-        search = ttk.Entry(top, textvariable=self.query)
-        search.pack(side="left", fill="x", expand=True)
+        search = ttk.Entry(frame, textvariable=self.query, style="Field.TEntry", font=(skin.ui, 10))
+        search.grid(row=0, column=0, sticky="ew", pady=(0, px(12)))
+        self.search_hint = ttk.Label(search, text=self.text["search"], style="PanelDim.TLabel", cursor="xterm")
+        self.search_hint.bind("<Button-1>", lambda _e: search.focus_set())
 
-        box = ttk.Frame(frame)
+        style.layout("Nets.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+        style.layout("Nets.Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
+            ("Treeitem.text", {"sticky": "nswe"})]})])
+        style.configure("Nets.Treeview.Item", padding=(px(12), 0))
+        style.configure("Nets.Treeview", background=c["panel"], fieldbackground=c["panel"], foreground=c["text"],
+                        rowheight=px(40), font=(skin.ui, 10))
+        style.map("Nets.Treeview", background=[("selected", c["select"])], foreground=[("selected", c["text"])])
+        box = ttk.Frame(frame, style="Panel.TFrame", padding=(px(6), px(8)))
         box.grid(row=1, column=0, sticky="nsew")
-        self.list = ttk.Treeview(box, columns=("security",), selectmode="browse")
-        self.list.heading("#0", text=self.text["network"], anchor="w")
-        self.list.heading("security", text=self.text["security"], anchor="w")
-        self.list.column("#0", width=190)
-        self.list.column("security", width=130, stretch=False)
-        bar = ttk.Scrollbar(box, command=self.list.yview)
-        self.list.configure(yscrollcommand=bar.set)
-        bar.pack(side="right", fill="y")
-        self.list.pack(side="left", fill="both", expand=True)
+        self.list = ttk.Treeview(box, columns=("security",), selectmode="browse", show="tree", style="Nets.Treeview")
+        self.list.column("#0", width=px(190))
+        self.list.column("security", width=px(165), stretch=False)
+        self.list.tag_configure("weak", foreground=c["warn"])
+        self.list.pack(fill="both", expand=True)
+        skin.bar(box, self.list)
         self.list.bind("<<TreeviewSelect>>", self._picked)
+        self.nomatch = ttk.Label(box, text=self.text["nomatch"], style="PanelDim.TLabel")
 
-        side = ttk.Frame(frame, padding=(18, 0, 0, 0))
-        side.grid(row=0, column=1, rowspan=2, sticky="n")
-        wrap = self.QR_SIZE
-        self.name = ttk.Label(side, wraplength=wrap, font=("Segoe UI", 13, "bold"))
+        side = ttk.Frame(frame, style="Panel.TFrame", padding=px(20))
+        side.grid(row=0, column=1, rowspan=2, sticky="nsew", padx=(px(16), 0))
+        wrap = self.qr_size
+        self.name = ttk.Label(side, wraplength=wrap, style="PanelTitle.TLabel")
         self.name.pack(anchor="w")
-        self.password = ttk.Entry(side, state="readonly", font=("Consolas", 12))
-        self.password.pack(fill="x", pady=(10, 6))
-        buttons = ttk.Frame(side)
-        buttons.pack(anchor="w")
-        self.show_button = ttk.Button(buttons, command=self.toggle)
-        self.show_button.pack(side="left", padx=(0, 6))
-        self.copy_button = ttk.Button(buttons, text=self.text["copy"], command=self.copy)
-        self.copy_button.pack(side="left")
-        self.qr = tk.Canvas(side, width=wrap, height=wrap, background="white", highlightthickness=0)
-        self.qr.pack(pady=(12, 6))
-        self.note = ttk.Label(side, wraplength=wrap)
-        self.note.pack(anchor="w")
+        self.security = ttk.Label(side, style="PanelDim.TLabel")
+        self.security.pack(anchor="w", pady=(px(2), px(12)))
+        self.password = ttk.Entry(side, state="readonly", font=(skin.mono, 11), style="Key.TEntry")
+        self.password.pack(fill="x")
+        buttons = ttk.Frame(side, style="Inner.TFrame")
+        buttons.pack(fill="x", pady=(px(10), px(16)))
+        self.show_button = ttk.Button(buttons, command=self.toggle, style="Side.TButton")
+        self.show_button.pack(side="left", padx=(0, px(8)))
+        self.copy_button = ttk.Button(buttons, text=self.text["copy"], command=self.copy,
+                                      style="Side.Accent.TButton")
+        self.copy_button.pack(side="left", fill="x", expand=True)
+        self.qr = tk.Canvas(side, width=wrap, height=wrap, highlightthickness=0)
+        self.qr.pack()
+        self.covered = ttk.Label(self.qr, style="PanelDim.TLabel", background=c["button"], justify="center",
+                                 wraplength=wrap - px(30))
+        self.note = ttk.Label(side, wraplength=wrap, style="PanelDim.TLabel")
+        self.note.pack(anchor="w", pady=(px(12), 0))
         self.fill()
         search.focus_set()
 
@@ -603,7 +794,16 @@ class Window:
         self.rows = {str(i): n for i, n in enumerate(self.networks) if n in matching(self.networks, self.query.get().strip())}
         self.list.delete(*self.list.get_children())
         for row, n in self.rows.items():
-            self.list.insert("", "end", iid=row, text=n.name, values=(n.security + (" !" if n.weak else ""),))
+            security = f"{n.security} ({self.text['weak_tag']})" if n.weak else n.security
+            self.list.insert("", "end", iid=row, text=n.name, values=(security,), tags=("weak",) if n.weak else ())
+        if self.query.get():
+            self.search_hint.place_forget()
+        else:
+            self.search_hint.place(x=self.skin.px(16), rely=0.5, anchor="w")
+        if self.rows or not self.networks:
+            self.nomatch.place_forget()
+        else:
+            self.nomatch.place(relx=0.5, rely=0.5, anchor="center")
         keep = next((row for row, n in self.rows.items() if n is self.current), None)
         if keep is None:
             self.pick(None)
@@ -626,7 +826,8 @@ class Window:
 
     def refresh(self) -> None:
         n = self.current
-        self.name.configure(text=n.name if n else "")
+        self.name.configure(text=n.name if n else self.text["title"])
+        self.security.configure(text=n.security if n else "")
         key = n.key if n else ""
         self.password.configure(state="normal")
         self.password.delete(0, "end")
@@ -639,20 +840,28 @@ class Window:
         joinable = n is not None and not n.enterprise and (key or n.authentication in ("open", "OWE"))
         if joinable and (self.shown or not key):
             self.draw(qr_matrix(wifi_qr_text(n)))
+        drawn = bool(self.qr.find_all())
+        self.qr.configure(background="white" if drawn else self.skin.c["button"])
         if n is None:
-            note = "pick" if self.networks else "none"
+            note = "" if self.networks else "none"
         elif n.enterprise:
             note = "enterprise"
         elif not key:
             note = "open" if joinable else "missing"
         else:
             note = "scan" if self.shown else "weak" if n.weak else ""
-        self.note.configure(text=self.text[note] if note else "")
+        self.note.configure(text=self.text[note] if note else "", foreground=self.skin.c["warn" if note == "weak" else "dim"])
+        if drawn:
+            self.covered.place_forget()
+        else:  # say in the empty square why there is no code
+            why = "covered" if key and joinable else "nocode" if n else "pick" if self.networks else "nocode"
+            self.covered.configure(text=self.text[why])
+            self.covered.place(relx=0.5, rely=0.5, anchor="center")
 
     def draw(self, matrix: list[list[bool]]) -> None:
         full = len(matrix) + 8  # four light modules on every side, as phones expect
-        scale = self.QR_SIZE // full
-        offset = (self.QR_SIZE - full * scale) // 2 + 4 * scale
+        scale = self.qr_size // full
+        offset = (self.qr_size - full * scale) // 2 + 4 * scale
         for y, row in enumerate(matrix):
             for x, dark in enumerate(row):
                 if dark:
@@ -663,7 +872,7 @@ class Window:
         if self.current and self.current.key:
             self.root.clipboard_clear()
             self.root.clipboard_append(self.current.key)
-            self.note.configure(text=self.text["copied"])
+            self.note.configure(text=self.text["copied"], foreground=self.skin.c["good"])
 
 
 def open_window() -> bool:
@@ -684,8 +893,10 @@ def open_window() -> bool:
         messagebox.showerror(WINDOW_TEXT[language]["title"], WINDOW_TEXT[language]["error"])
         root.destroy()
         return True
-    root.geometry("760x470")
-    Window(root, networks, language)
+    root.withdraw()  # shown when it is complete, so it does not flash up unstyled
+    window = Window(root, networks, language)
+    root.geometry(f"{window.skin.px(820)}x{window.skin.px(560)}")
+    root.deiconify()
     root.mainloop()
     return True
 

@@ -317,3 +317,32 @@ def test_window_option(cli, monkeypatch, capsys):
     monkeypatch.setattr(wp, "open_window", lambda: False)
     assert cli("--window") == 1
     assert "tkinter" in capsys.readouterr().err
+
+
+def test_window_says_why_there_is_no_code(window):
+    pick(window, "HomeNetwork")
+    assert "press Show" in window.covered.cget("text") and window.covered.winfo_manager()
+    window.toggle()
+    assert not window.covered.winfo_manager(), "nothing may cover the code"
+    pick(window, "Okul_Personel")
+    assert window.covered.cget("text") == "No QR code for this network."
+    window.query.set("zzz")
+    window.root.update()
+    assert window.nomatch.winfo_manager()
+
+
+@pytest.mark.parametrize("dark", [True, False])
+def test_colours_can_be_read(dark):
+    def light(colour):
+        parts = [int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        parts = [p / 12.92 if p <= 0.04045 else ((p + 0.055) / 1.055) ** 2.4 for p in parts]
+        return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+
+    def contrast(a, b):
+        a, b = sorted((light(a), light(b)))
+        return (b + 0.05) / (a + 0.05)
+    c = wp.COLOURS["dark" if dark else "light"]
+    for text, behind in (("text", "back"), ("text", "panel"), ("text", "button"), ("dim", "back"), ("dim", "panel"),
+                         ("ink", "accent"),
+                         ("text", "select"), ("dim", "button"), ("good", "panel"), ("warn", "panel"), ("warn", "select")):
+        assert contrast(c[text], c[behind]) >= 4.5, (text, behind)
